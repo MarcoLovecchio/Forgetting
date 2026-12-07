@@ -55,42 +55,47 @@ def operation(kind, item_id, insert, hour):
             "ratings": None}
 
 
-class ErrorAnalysisTest(unittest.TestCase):
-    """a is archived by the split at the flush, b stays in core."""
+def write_version(root, name, operations, questions):
+    """One user, one session; a is archived by the split at the flush, b stays in core."""
+    os.makedirs(os.path.join(root, "data"), exist_ok=True)
+    user = {"uuid": "u1", "persona_info": "Name: Mario Rossi; Gender: Male",
+            "sessions": [{"dialogue": [{"timestamp": "Jan 01, 2030, 09:00:00"},
+                                       {"timestamp": "x"}],
+                          "end_time": "Jan 01, 2030, 10:00:00"}]}
+    with open(os.path.join(root, "data", "HaluMem-Medium.jsonl"), "w",
+              encoding="utf-8") as handle:
+        handle.write(json.dumps(user) + "\n")
+    run_dir = os.path.join(root, "eval", "results", f"memory_service-{name}")
+    os.makedirs(os.path.join(run_dir, "tmp2"))
+    with open(os.path.join(run_dir, "run.json"), "w", encoding="utf-8") as handle:
+        json.dump({"config": dataclasses.asdict(CONFIG), "commit": "abc"}, handle)
+    asked = [{"question": text, "evidence": evidence, "context": context,
+              "question_type": "Basic Fact Recall", "answer": "-"}
+             for text, evidence, context, _, _ in questions]
+    result = {"uuid": "u1", "user_name": "Mario Rossi",
+              "sessions": [{"operations": operations, "questions": asked}]}
+    with open(os.path.join(run_dir, "memory_service_eval_results.jsonl"), "w",
+              encoding="utf-8") as handle:
+        handle.write(json.dumps(result) + "\n")
+    with open(os.path.join(run_dir, "tmp2", "u1.json"), "w", encoding="utf-8") as handle:
+        json.dump({"question_answering_records": [
+            {"ssession_id": 0, "question": text, "result_type": verdict}
+            for text, _, _, _, verdict in questions if verdict]}, handle)
+    ea.replay.save_json(ea.replay.labels_path(run_dir, "u1"), {"labels": {
+        f"0:{number}": {"needed": needed}
+        for number, (_, _, _, needed, _) in enumerate(questions) if needed is not None}})
 
+
+SPLIT = [operation("create", "a", 0, 9), operation("create", "b", 1, 10),
+         operation("archive", "a", 1, 10)]
+
+
+class ErrorAnalysisTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = folder.name
-        os.makedirs(os.path.join(self.root, "data"))
-        user = {"uuid": "u1", "persona_info": "Name: Mario Rossi; Gender: Male",
-                "sessions": [{"dialogue": [{"timestamp": "Jan 01, 2030, 09:00:00"},
-                                           {"timestamp": "x"}],
-                              "end_time": "Jan 01, 2030, 10:00:00"}]}
-        with open(os.path.join(self.root, "data", "HaluMem-Medium.jsonl"), "w",
-                  encoding="utf-8") as handle:
-            handle.write(json.dumps(user) + "\n")
-        run_dir = os.path.join(self.root, "eval", "results", "memory_service-trace")
-        os.makedirs(os.path.join(run_dir, "tmp2"))
-        with open(os.path.join(run_dir, "run.json"), "w", encoding="utf-8") as handle:
-            json.dump({"config": dataclasses.asdict(CONFIG), "commit": "abc"}, handle)
-        questions = [{"question": text, "evidence": evidence, "context": context,
-                      "question_type": "Basic Fact Recall", "answer": "-"}
-                     for text, evidence, context, _, _ in QUESTIONS]
-        result = {"uuid": "u1", "user_name": "Mario Rossi", "sessions": [{
-            "operations": [operation("create", "a", 0, 9), operation("create", "b", 1, 10),
-                           operation("archive", "a", 1, 10)],
-            "questions": questions}]}
-        with open(os.path.join(run_dir, "memory_service_eval_results.jsonl"), "w",
-                  encoding="utf-8") as handle:
-            handle.write(json.dumps(result) + "\n")
-        with open(os.path.join(run_dir, "tmp2", "u1.json"), "w", encoding="utf-8") as handle:
-            json.dump({"question_answering_records": [
-                {"ssession_id": 0, "question": text, "result_type": verdict}
-                for text, _, _, _, verdict in QUESTIONS if verdict]}, handle)
-        ea.replay.save_json(ea.replay.labels_path(run_dir, "u1"), {"labels": {
-            f"0:{number}": {"needed": needed}
-            for number, (_, _, _, needed, _) in enumerate(QUESTIONS) if needed is not None}})
+        write_version(self.root, "trace", SPLIT, QUESTIONS)
 
     def test_each_question_is_placed_where_its_memory_failed(self):
         rows, _, agreements, read = ea.load_version(self.root, "trace")
@@ -108,8 +113,9 @@ class ErrorAnalysisTest(unittest.TestCase):
     def test_the_wrong_answers_split_by_layer(self):
         rows, _, _, _ = ea.load_version(self.root, "trace")
 
-        self.assertEqual(ea.layers(rows), {"wrong": 3, "not stored": 1, "not found": 1,
-                                           "in context": 1, "in part": 1})
+        self.assertEqual(ea.layers(rows), {"wrong": 3, "not stored": 1, "pruned": 0,
+                                           "not found": 1, "in context": 1, "in part": 1,
+                                           "in part, rest pruned": 0})
 
     def test_the_report_writes_the_counts(self):
         path = os.path.join(self.root, "errors.csv")
@@ -125,10 +131,47 @@ class ErrorAnalysisTest(unittest.TestCase):
         self.assertEqual(counts[(ea.NO_EVIDENCE, "Hallucination")], "1")
 
 
+# Asked after the prune of a: its fact said again would be a new memory, c.
+PRUNED_QUESTIONS = (
+    ("Cosa beve Mario?", EVIDENCE, "", ["a"], "Hallucination"),
+    ("Cosa beve e dove lavora Mario?", EVIDENCE, "", ["a", "b"], "Omission"),
+    ("Che lavoro fa Mario?", EVIDENCE, "", ["b"], "Correct"),
+)
+
+
+class PrunedRunTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = folder.name
+        write_version(self.root, "ng-a100", SPLIT + [operation("prune", "a", 1, 10)],
+                      PRUNED_QUESTIONS)
+
+    def test_a_question_whose_every_needed_memory_was_pruned_is_apart(self):
+        rows, _, agreements, _ = ea.load_version(self.root, "ng-a100")
+
+        self.assertEqual([row["category"] for row in rows], ["pruned", "found in part", "found"])
+        self.assertEqual(agreements, [1.0], "a prune leaves the split as it was")
+
+    def test_the_wrong_answers_count_what_the_limit_took(self):
+        rows, _, _, _ = ea.load_version(self.root, "ng-a100")
+
+        self.assertEqual(ea.layers(rows), {"wrong": 2, "not stored": 0, "pruned": 1,
+                                           "not found": 0, "in context": 1, "in part": 1,
+                                           "in part, rest pruned": 1})
+        self.assertEqual(ea.held(rows), (2, 4))
+        self.assertEqual(ea.held(ea.wrong(rows)), (1, 3))
+
+
 class CategoryTest(unittest.TestCase):
     def test_a_question_is_found_only_when_every_needed_memory_is_in_context(self):
-        self.assertEqual([ea.category(needed, {"a"}) for needed in ([], ["b"], ["a", "b"], ["a"])],
+        self.assertEqual([ea.category(needed, {"a"}, set())
+                          for needed in ([], ["b"], ["a", "b"], ["a"])],
                          ["not stored", "not found", "found in part", "found"])
+
+    def test_a_question_is_pruned_only_when_every_needed_memory_was(self):
+        self.assertEqual([ea.category(needed, set(), {"a"}) for needed in (["a"], ["a", "b"])],
+                         ["pruned", "not found"])
 
 
 if __name__ == "__main__":
