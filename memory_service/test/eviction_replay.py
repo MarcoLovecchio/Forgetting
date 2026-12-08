@@ -65,11 +65,15 @@ The rules, each once: two that would choose the same are one.
                     (the first series) and of the mean vote of all of them, every
                     combination at the trace's prune fraction; a memory the series did
                     not rate keeps the trace's rating, and safety is always the trace's
-    references      FIFO, LRU, LFU, utility alone, with each calibrated table too unless it
-                    ranks the levels as the provisional one, random (RANDOM_SEEDS), with
-                    the trace's prune fraction; the oracle, which knows the questions to
-                    come and removes first what no question will need, then what is
-                    needed latest
+    references      FIFO, LRU, LFU, ACT-R, utility alone, with each calibrated table too
+                    unless it ranks the levels as the provisional one, random
+                    (RANDOM_SEEDS), with the trace's prune fraction; the oracle, which
+                    knows the questions to come and removes first what no question will
+                    need, then what is needed latest. ACT-R removes the lowest base-level
+                    activation, ln sum t^-ACTR_DECAY over the uses of a memory: "act-r
+                    mentions" counts its writing, updates and confirmations, "act-r" its
+                    retrievals by a question's search too. An update keeps the uses of the
+                    memory it replaces, as the service keeps its counts
 
 The indicators, summed over the users:
 
@@ -128,6 +132,7 @@ import ast
 import bisect
 import hashlib
 import json
+import math
 import multiprocessing
 import os
 import random
@@ -174,6 +179,8 @@ RANK_BUCKETS = ((0, 0, "core"), (1, 20, "1-20"), (21, 30, "21-30"), (31, 40, "31
                 (41, None, ">40"))
 AGE_BUCKETS = ((0, 0, "0"), (1, 1, "1"), (2, 5, "2-5"), (6, 20, "6-20"), (21, None, ">20"))
 OLD_AGE = 2  # sessions between writing and question: the primary measure counts these
+ACTR_DECAY = 0.5  # ACT-R's conventional d, the exponent of the score's time decay too
+ACTR_FLOOR_SECONDS = 1.0  # a use at the moment of the prune would weigh infinitely
 BOOTSTRAP_SAMPLES = 1000
 EMBED_BATCH = 64
 FOLDER = "replay"
@@ -331,6 +338,13 @@ def oracle_key(replay: "Replay", item: CoreMemoryItem, now: datetime) -> Tuple[i
     return 1, -upcoming.timestamp()
 
 
+def activation(uses: Sequence[datetime], now: datetime) -> float:
+    """ACT-R's base-level activation: the log of the power decay summed over every use."""
+    total = sum(max((now - moment).total_seconds(), ACTR_FLOOR_SECONDS) ** -ACTR_DECAY
+                for moment in uses)
+    return math.log(total) if total else -math.inf
+
+
 def same_order(mode: str, table: Sequence) -> bool:
     """Whether `table` ranks every two rating levels as the provisional one does, ties too."""
     levels = ([{"utility": utility} for utility in range(1, 6)] if mode == "single" else
@@ -348,12 +362,18 @@ def utility_rule(name: str, fraction: float, mode: str, table: Optional[Sequence
 
 def reference_rules(fraction: float, mode: str,
                     tables: Optional[Dict[str, Sequence]] = None) -> List[Rule]:
-    """FIFO, LRU, LFU, utility alone with the trace's ratings, the oracle; utility alone with
-    each calibrated table too, unless it ranks the levels as the provisional one."""
+    """FIFO, LRU, LFU, ACT-R on the mentions alone and with the retrievals, utility alone with
+    the trace's ratings, the oracle; utility alone with each calibrated table too, unless it
+    ranks the levels as the provisional one."""
     rules = [
         KeyRule("fifo", lambda replay, item, now: replay.created[item.id], fraction),
         KeyRule("lru", lambda replay, item, now: item.updated_at, fraction),
         KeyRule("lfu", lambda replay, item, now: (item.n_retrieve, item.updated_at), fraction),
+        KeyRule("act-r mentions", lambda replay, item, now:
+                (activation(replay.mentions[item.id], now), item.updated_at), fraction),
+        KeyRule("act-r", lambda replay, item, now:
+                (activation(replay.mentions[item.id] + replay.retrievals[item.id], now),
+                 item.updated_at), fraction),
     ]
     if mode != "none":
         rules.append(utility_rule("utility", fraction, mode, None))
@@ -470,6 +490,8 @@ class Replay:
         self.core: set = set()
         self.archive: set = set()
         self.created: Dict[str, datetime] = {}
+        self.mentions: Dict[str, List[datetime]] = {}  # written, updated, confirmed
+        self.retrievals: Dict[str, List[datetime]] = {}  # returned by a question's search
         self.entered: Dict[str, datetime] = {}  # when it last entered the core
         self.born: Dict[str, int] = {}
         self.removed: Dict[str, CoreMemoryItem] = {}
@@ -513,13 +535,16 @@ class Replay:
         return moments[position] if position < len(moments) else None
 
     def _add(self, item_id: str, content: str, time: datetime, ratings: Optional[Dict[str, Any]],
-             counts: Tuple[int, int, int] = (0, 0, 0)) -> None:
+             counts: Tuple[int, int, int] = (0, 0, 0),
+             uses: Tuple[Sequence[datetime], Sequence[datetime]] = ((), ())) -> None:
         fields = {name: value for name, value in (ratings or {}).items() if name in RATING_FIELDS}
         self.items[item_id] = CoreMemoryItem(id=item_id, content=content, updated_at=time,
                                              retrieved_at=time, n_retrieve=counts[0],
                                              n_used=counts[1], n_search=counts[2], **fields)
         self.core.add(item_id)
         self.created[item_id] = time
+        self.mentions[item_id] = [*uses[0], time]
+        self.retrievals[item_id] = list(uses[1])
         self.entered[item_id] = time
         self.born.setdefault(item_id, self.session)
 
@@ -587,15 +612,18 @@ class Replay:
                 merged.n_retrieve = max(merged.n_retrieve, gone.n_retrieve)
                 merged.n_used = max(merged.n_used, gone.n_used)
                 merged.n_search = max(merged.n_search, gone.n_search)
+                self.mentions[new] = sorted(self.mentions[new] + self.mentions[old])
+                self.retrievals[new] = sorted(self.retrievals[new] + self.retrievals[old])
             for name, value in (operation.get("ratings") or {}).items():
                 if name in RATING_FIELDS:
                     setattr(merged, name, value)
             return
-        counts = (0, 0, 0)
+        counts, uses = (0, 0, 0), ((), ())
         if old in self.items:
             gone = self._drop(old)
             counts = (gone.n_retrieve, gone.n_used, gone.n_search)
-        self._add(new, operation["content"], time, operation.get("ratings"), counts)
+            uses = (self.mentions[old], self.retrievals[old])
+        self._add(new, operation["content"], time, operation.get("ratings"), counts, uses)
 
     def _redundant(self, operation: Dict[str, Any], time: datetime) -> None:
         self.counts["redundants"] += 1
@@ -603,6 +631,7 @@ class Replay:
         target = self.resolve(written)
         if target in self.items:
             self.items[target].updated_at = time
+            self.mentions[target].append(time)
             if target in self.archive:
                 self.archive.discard(target)
                 self.core.add(target)
@@ -624,6 +653,7 @@ class Replay:
         for item_id in found:
             self.items[item_id].n_retrieve += 1
             self.items[item_id].retrieved_at = event.time
+            self.retrievals[item_id].append(event.time)
         self.found[event.key] = found
         self.counts["questions"] += 1
         self.counts["archive at questions"] += len(self.archive)

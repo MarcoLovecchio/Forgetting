@@ -15,7 +15,8 @@ question (old, the primary measure), user by user, and what the judgment gives:
     own score, one vote    the same with the term of one vote without context, and with
     own score, mean vote   the mean of several (simulate --rerated), when the replay had them
     score none             the score without utility, at the same fraction
-    lru, random, oracle    the references
+    lru, act-r mentions, act-r, random, oracle
+                           the references
     judgment gain          own score minus score none: what the ratings add to recency and
                            frequency; and the same for the calibrated scores and the votes
 
@@ -57,7 +58,7 @@ MEASURES = (("retention", "kept", "needed"), ("retrievable", "found", "needed"),
             ("retention of the memories two sessions old or more", "old kept", "old needed"))
 END_MEASURES = (("retention when asked again at the end", "end kept", "end needed"),
                 ("retrievable when asked again at the end", "end found", "end needed"))
-REFERENCES = ("lru", "random", "oracle")
+REFERENCES = ("lru", "act-r mentions", "act-r", "random", "oracle")
 VARIANTS = (("own score, one vote", "rerated"), ("own score, mean vote", "mean-vote"))
 GAINS = (("judgment gain", "own score"), ("judgment gain, calibrated", "own score, calibrated"),
          ("judgment gain, calibrated alone", "own score, calibrated alone"),

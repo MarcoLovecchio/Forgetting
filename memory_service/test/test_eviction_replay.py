@@ -7,6 +7,7 @@ import contextlib
 import dataclasses
 import io
 import json
+import math
 import os
 import sys
 import tempfile
@@ -174,6 +175,54 @@ class OverTheLimitTest(unittest.TestCase):
 
         self.assertEqual(sorted(replay.items), ["b"], "the oldest decays the most")
         self.assertEqual(rule.name, "score none 0.10")
+
+
+class ActRTest(unittest.TestCase):
+    """Base-level activation: every use decays as a power of its age, and the uses add up."""
+
+    def rule(self, name):
+        return next(rule for rule in replay_tool.reference_rules(0.10, "need_gain")
+                    if rule.name == name)
+
+    def test_activation_is_the_log_of_the_decayed_uses(self):
+        self.assertEqual(replay_tool.activation([], START), -math.inf)
+        self.assertEqual(replay_tool.activation([START], START), 0.0, "the floor of one second")
+        self.assertAlmostEqual(
+            replay_tool.activation([START, START], START + timedelta(seconds=100)),
+            math.log(2 * 100 ** -replay_tool.ACTR_DECAY))
+
+    def test_a_fact_said_three_times_outlasts_one_said_once_later(self):
+        events = [Insert(0, at(0), [create("a", 0)]),
+                  Insert(0, at(1), [operation("redundant", "a", 1)]),
+                  Insert(0, at(2), [operation("redundant", "a", 2)]),
+                  Insert(0, at(3), [create("b", 3)]), Insert(0, at(10), [create("c", 10)])]
+
+        lru = replayed(events, limit=2, rule=self.rule("lru"))
+        act_r = replayed(events, limit=2, rule=self.rule("act-r mentions"))
+
+        self.assertEqual(sorted(lru.items), ["b", "c"])
+        self.assertEqual(sorted(act_r.items), ["a", "c"])
+
+    def test_only_act_r_counts_the_retrievals(self):
+        events = [Insert(0, at(0), [create("a", 0)]), asked("0:0", 1), asked("0:1", 2),
+                  asked("0:2", 3), Insert(0, at(4), [create("b", 4)]),
+                  Insert(0, at(10), [create("c", 10)])]
+
+        mentions = replayed(events, limit=2, rule=self.rule("act-r mentions"))
+        both = replayed(events, limit=2, rule=self.rule("act-r"))
+
+        self.assertEqual(sorted(mentions.items), ["b", "c"])
+        self.assertEqual(sorted(both.items), ["a", "c"])
+
+    def test_an_update_keeps_the_uses_of_the_memory_it_replaces(self):
+        events = [Insert(0, at(0), [create("a", 0)]),
+                  Insert(0, at(1), [operation("redundant", "a", 1)]), asked("0:0", 2),
+                  Insert(0, at(3), [operation("update", "a2", 3, related="a")])]
+
+        replay = replayed(events)
+
+        self.assertEqual(replay.mentions["a2"], [at(0), at(1), at(3)])
+        self.assertEqual(replay.retrievals["a2"], [at(2)])
 
 
 class DivergenceTest(unittest.TestCase):
