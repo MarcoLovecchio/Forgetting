@@ -168,11 +168,11 @@ def insert(agent: MemoryAgent) -> None:
 def flush_window(agent: MemoryAgent) -> None:
     """Consolidate the exchange still in the window and leave no messages.
 
-    With a window of 1 the user's message is the one that leaves: the facts come only
-    from there, so the assistant's reply is not missed.
+    With a window of 0 the whole exchange leaves: the user's words, and the reply as
+    context, as in every other consolidation.
     """
     window = agent.config
-    agent.config = dataclasses.replace(window, maximum_historical_messages=1)
+    agent.config = dataclasses.replace(window, maximum_historical_messages=0)
     try:
         insert(agent)
     finally:

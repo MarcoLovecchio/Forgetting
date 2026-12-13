@@ -39,6 +39,7 @@ from memory_service.memory_manager_llm import (  # noqa: E402
     NODE_STATS,
     MemoryAgent,
     _timed,
+    leaving_messages,
     query_and_history,
     reset_node_stats,
     split_by_speaker,
@@ -550,6 +551,26 @@ class SpeakerSeparationTest(MemoryServiceTestCase):
 
         self.assertIn("mi chiamo Bianca", query)
         self.assertNotIn(self.ONLY_THE_ASSISTANT_SAYS_THIS, query)
+
+
+class WindowTest(unittest.TestCase):
+    """Which messages a consolidation reads, and which stay in the window."""
+
+    EXCHANGE = [HumanMessage(content="mi chiamo Bianca"), AIMessage(content="piacere")]
+
+    def test_a_window_of_zero_lets_the_whole_exchange_leave(self):
+        leaving, kept = leaving_messages(self.EXCHANGE, 0)
+
+        self.assertEqual(leaving, self.EXCHANGE, "the reply leaves too, as context")
+        self.assertEqual(kept, [])
+
+    def test_a_window_keeps_the_last_messages(self):
+        older = [HumanMessage(content="vivo a Palermo"), AIMessage(content="bella citta'")]
+
+        leaving, kept = leaving_messages(older + self.EXCHANGE, 2)
+
+        self.assertEqual(leaving, older)
+        self.assertEqual(kept, self.EXCHANGE)
 
 
 class NodeSamplingWiringTest(MemoryServiceTestCase):

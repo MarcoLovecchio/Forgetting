@@ -562,10 +562,17 @@ CONSOLIDATION_PROMPTS = {
 }
 
 
+def leaving_messages(messages, window):
+    """(those that leave, those that stay): with a window of 0 the whole exchange leaves."""
+    if window <= 0:  # messages[:-0] would be empty
+        return list(messages), []
+    return messages[:-window], messages[-window:]
+
+
 def summarize_memories_node(state: AgentState, runtime: Runtime[MemoryConfig]):
 
-    keep = max(1, runtime.context.maximum_historical_messages)
-    exceeding_messages = state['messages'][:-keep]
+    exceeding_messages, kept_messages = leaving_messages(
+        state['messages'], runtime.context.maximum_historical_messages)
     print(f"\tSummarizing {len(exceeding_messages)} exceeding messages")
     user_messages, assistant_messages = split_by_speaker(exceeding_messages)
 
@@ -584,7 +591,7 @@ def summarize_memories_node(state: AgentState, runtime: Runtime[MemoryConfig]):
         "core_memory": known_memories or "(none)",
     }))
     print(f"\tSummarization result: {_describe_tool_response(response)}")
-    return {"tool_calls": state["tool_calls"] + [response], "messages": state["messages"][-keep:]}  # Keep only the last N messages
+    return {"tool_calls": state["tool_calls"] + [response], "messages": kept_messages}
 
 def split_core_node(state: AgentState, runtime: Runtime[MemoryConfig]):
     """Over its character limit, the core gives its least recent memories to the archive."""
