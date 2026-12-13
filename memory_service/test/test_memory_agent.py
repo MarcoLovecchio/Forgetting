@@ -212,7 +212,7 @@ class RetrieveInteractionTest(MemoryServiceTestCase):
 
         state = self.agent.run_memory_agent("retrieve")
 
-        self.assertEqual(state["messages"][-1].content, "Yes, you are vegetarian.")
+        self.assertEqual(state["answer"].content, "Yes, you are vegetarian.")
         self.assertEqual(self.vector_store.searches, [], "the archive must not be queried")
 
     def test_retrieve_result_is_cached_until_the_next_insert(self):
@@ -256,17 +256,15 @@ class RetrieveWithArchiveTest(MemoryServiceTestCase):
         self.assertEqual(self.vector_store.searches[0]["k"], 2)
         self.assertEqual(self.vector_store.searches[0]["filter"], {"status": "active"})
         self.assertIn("black tea", state["retrieved_memory"])
-        self.assertEqual(state["messages"][-1].content, "You like black tea in the afternoon.")
+        self.assertEqual(state["answer"].content, "You like black tea in the afternoon.")
 
 
 class AnswerGenerationSwitchTest(MemoryServiceTestCase):
     """The retrieve branch may not compose the answer.
 
-    That answer is returned by no field of the service: it ends up only in
-    last_messages, where the caller sees it as one more turn of the
-    conversation - one the user never read. Turning it off removes one call
-    per retrieve and leaves one (user, assistant) pair per exchange instead of
-    three messages.
+    The answer is kept apart from the window: the exchange reaches the window
+    through UpdateMemory, with the reply the robot gave, so a question is never
+    consolidated twice. Turning it off removes one call per retrieve.
     """
 
     tool_responses = {"NoSearchNeeded": {"reason": "basta la core memory"}}
@@ -283,17 +281,14 @@ class AnswerGenerationSwitchTest(MemoryServiceTestCase):
         state = agent.run_memory_agent("retrieve")
         return state, len(self.llm.invocations) - before
 
-    def test_switched_on_the_answer_is_appended(self):
+    def test_switched_on_the_answer_stays_out_of_the_window(self):
         state, calls = self.run_retrieve(generate_answer=True)
 
-        self.assertEqual(len(state["messages"]), 2, "question plus answer")
+        self.assertEqual(len(state["messages"]), 1, "only the user's question")
+        self.assertIsInstance(state["answer"], AIMessage)
         self.assertEqual(calls, 2, "the decision plus the generation")
 
-    def test_a_question_passed_in_is_appended_before_its_answer(self):
-        # The question that arrived as current_query - that is, from the
-        # user_input field of GetMemory - is not in messages yet. Appending only
-        # the answer would leave the pair inverted, and consolidation would read
-        # an answer without the question it answers.
+    def test_a_question_passed_in_leaves_the_window_as_it_is(self):
         config = dataclasses.replace(TEST_CONFIG, generate_answer=True)
         backends.configure(config=config)
         MemoryAgent.reset_instance()
@@ -301,15 +296,14 @@ class AnswerGenerationSwitchTest(MemoryServiceTestCase):
 
         state = agent.run_memory_agent("retrieve", query="cosa mi piace bere?")
 
-        self.assertEqual(len(state["messages"]), 2, "a turn, not a single one")
-        self.assertIsInstance(state["messages"][0], HumanMessage)
-        self.assertEqual(state["messages"][0].content, "cosa mi piace bere?")
-        self.assertIsInstance(state["messages"][1], AIMessage)
+        self.assertEqual(state["messages"], [])
+        self.assertIsInstance(state["answer"], AIMessage)
 
     def test_switched_off_it_costs_one_call_less_and_appends_nothing(self):
         state, calls = self.run_retrieve(generate_answer=False)
 
         self.assertEqual(len(state["messages"]), 1, "only the user's question stays")
+        self.assertIsNone(state["answer"])
         self.assertEqual(calls, 1, "only the decision")
 
 
@@ -380,8 +374,8 @@ class UsedMemoriesTest(MemoryServiceTestCase):
     def test_the_user_gets_the_answer_alone(self):
         state = self.run_retrieve(["memory_a"])
 
-        self.assertIsInstance(state["messages"][-1], AIMessage)
-        self.assertEqual(state["messages"][-1].content, self.ANSWER)
+        self.assertIsInstance(state["answer"], AIMessage)
+        self.assertEqual(state["answer"].content, self.ANSWER)
 
     def test_a_used_core_memory_counts_one_use(self):
         state = self.run_retrieve(["core_name"])

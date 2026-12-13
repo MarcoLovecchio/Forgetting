@@ -421,7 +421,7 @@ def answered(config: MemoryConfig, moment: Moment, asked: str, window: Sequence[
     runtime = SimpleNamespace(context=config)
     started = time.perf_counter()
     response = adapter.with_retries(lambda: nodes.generate_answer(
-        node_state(moment, asked, window, retrieved), runtime))["messages"][-1]
+        node_state(moment, asked, window, retrieved), runtime))["answer"]
     return {"answer": str(response.content).strip(),
             "seconds": time.perf_counter() - started, **usage(response)}
 

@@ -255,7 +255,7 @@ class ConsolidationLifecycleTest(unittest.TestCase):
         self.assertIn("2200 calorie", retrieved, "the active archived item is retrieved")
         self.assertNotIn(name_item.content, retrieved, "the deleted fact does not come back")
         self.assertNotIn(veg_item.content, retrieved, "the contradicted fact does not come back")
-        self.assertEqual(state["messages"][-1].content,
+        self.assertEqual(state["answer"].content,
                          "Il tuo obiettivo e' 2200 calorie al giorno.")
 
 

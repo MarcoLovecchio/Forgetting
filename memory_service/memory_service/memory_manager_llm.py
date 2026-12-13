@@ -34,6 +34,7 @@ class AgentState(TypedDict):
     core_memory: list[CoreMemoryItem]
     operation_log: list[OperationLogEntry]
     retrieved_memory: str
+    answer: Optional[AIMessage]
     current_query: str
     current_interaction: Literal["insert", "retrieve"]
 
@@ -447,10 +448,8 @@ def generate_answer(state: AgentState, runtime: Runtime[MemoryConfig]):
         chain = ANSWER_PROMPT | get_llm("generate_answer")
         response = _timed("generate_answer", lambda: chain.invoke(inputs))
 
-    asked_out_of_band = bool(str(state.get("current_query") or "").strip())
-    turn = [HumanMessage(content=user_query)] if asked_out_of_band else []
-
-    return {"messages": state["messages"] + turn + [response]}
+    # Not appended to messages: the exchange reaches the window through UpdateMemory.
+    return {"answer": response}
 
 def exceed_memory_limit(state: AgentState, runtime: Runtime[MemoryConfig]) -> bool:
     print("\tInsert memories interaction selected")
@@ -664,6 +663,7 @@ class MemoryAgent():
                 "operation_log": [],
                 "messages": [],
                 "retrieved_memory": "",
+                "answer": None,
                 "current_query": "",
                 "tool_calls": []
             }
@@ -705,6 +705,7 @@ class MemoryAgent():
                 return self.state
             self.up_to_date = True
             self.state["retrieved_memory"] = ""
+            self.state["answer"] = None
 
         if interaction_mode == "insert":
             self.up_to_date = False

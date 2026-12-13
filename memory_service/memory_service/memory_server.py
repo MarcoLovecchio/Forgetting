@@ -110,8 +110,11 @@ class MemoryServer(Node):
             self._fill_core_memory(response, state)
             self._fill_operation_log(response)
             self._fill_retrieved_memories(response, state)
+            # The window, then the answer, which the window does not keep.
+            answer = state.get("answer")
             response.last_messages = to_string_list(
-                [message.content for message in state.get("messages", [])])
+                [message.content for message in state.get("messages", [])]
+                + ([answer.content] if answer is not None else []))
 
             self.get_logger().info(f"Last messages: {response.last_messages}")
             self.get_logger().info(f"Returning memory_list: {response.memory_list}")

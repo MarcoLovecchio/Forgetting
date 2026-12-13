@@ -40,8 +40,8 @@ A session goes like this:
   so it is scored in its own session, and the next session starts with no messages;
 - the questions go through the retrieve branch: the answer is the service's. The search
   returns 20 memories, as HaluMem gives every other system, and the answer reads the day
-  of each memory. They leave `messages` right after, so they are never consolidated,
-  but like any search they count in n_retrieve and n_search.
+  of each memory. The retrieve branch leaves `messages` as they are, so they are never
+  consolidated, but like any search they count in n_retrieve and n_search.
 
 What the robot pays for the memory is kept too:
 
@@ -205,15 +205,14 @@ def memories_about(agent: MemoryAgent, text: str, name: str) -> List[str]:
 
 
 def answer_question(agent: MemoryAgent, question: Dict[str, Any], name: str) -> Dict[str, Any]:
-    """The question through the retrieve branch, leaving no trace in the messages."""
+    """The question through the retrieve branch, which leaves the messages as they are."""
     agent.up_to_date = False
     asked = neutral(question["question"], name)
     searched = SEARCH_STATS["seconds"]
     started = time.perf_counter()
     state = with_retries(lambda: agent.run_memory_agent("retrieve", query=asked))
     elapsed = (time.perf_counter() - started) * 1000
-    answer = str(state["messages"][-1].content).strip()
-    agent.state["messages"] = []
+    answer = str(state["answer"].content).strip()
 
     answered = copy.deepcopy(question)
     answered["asked"] = asked

@@ -158,6 +158,15 @@ class GetMemoryCallbackTest(MemoryServerTestCase):
         self.assertEqual(list(response.last_messages), ["hello", "hi there"])
         self.assertEqual(list(response.operation_log), [], "a retrieve does not consolidate")
 
+    def test_the_answer_follows_the_window_in_the_last_messages(self):
+        agent = StubAgent({"core_memory": [], "messages": [StubMessage("hello")],
+                           "answer": StubMessage("you said hello")})
+        server = self.build_server(agent)
+
+        response = server.get_memory_callback(GetMemory.Request(), GetMemory.Response())
+
+        self.assertEqual(list(response.last_messages), ["hello", "you said hello"])
+
     def test_the_user_input_reaches_the_agent_as_the_query(self):
         # Without this, retrieval would search the archive starting from the last
         # user message already in memory instead of from the question that just
